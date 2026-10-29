@@ -43,6 +43,8 @@ import audit  # stdlib-only (see audit.py) — safe to import unconditionally, n
 
 # ── Config (env) ──────────────────────────────────────────────────────────────────────────────
 ISSUER = os.environ.get("SECRECORDER_OIDC_ISSUER", "").strip().rstrip("/")
+# The IdP's `iss` may keep the trailing slash ISSUER strips (Authentik's does).
+ISSUERS = (ISSUER, ISSUER + "/")
 CLIENT_ID = os.environ.get("SECRECORDER_OIDC_CLIENT_ID", "").strip()
 # The token audience to require. Defaults to the client id (Authentik mints id_tokens with
 # aud == client_id). Set explicitly only if your access tokens carry a different audience.
@@ -140,7 +142,7 @@ def verify_bearer(token: str) -> Principal:
     """Verify a SecSSO access/id token against the published JWKS: RS256 signature (never an
     attacker-forgeable alg), issuer, audience, expiry. Raises ``jwt.PyJWTError`` on any failure."""
     key = _jwks().get_signing_key_from_jwt(token).key
-    claims = jwt.decode(token, key, algorithms=["RS256"], issuer=ISSUER, audience=AUDIENCE)
+    claims = jwt.decode(token, key, algorithms=["RS256"], issuer=ISSUERS, audience=AUDIENCE)
     return _principal_from_claims(claims)
 
 
@@ -215,7 +217,7 @@ def _exchange_code(code: str, verifier: str, redirect_uri: str) -> dict:
 
 def _verify_id_token(id_token: str, nonce: str) -> Principal:
     key = _jwks().get_signing_key_from_jwt(id_token).key
-    claims = jwt.decode(id_token, key, algorithms=["RS256"], issuer=ISSUER, audience=CLIENT_ID)
+    claims = jwt.decode(id_token, key, algorithms=["RS256"], issuer=ISSUERS, audience=CLIENT_ID)
     if claims.get("nonce") != nonce:
         raise jwt.InvalidTokenError("id_token nonce mismatch")
     return _principal_from_claims(claims)
