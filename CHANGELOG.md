@@ -4,6 +4,14 @@ All notable changes to SecRecorder (aka SpeakerBox), seeded from `git log --onel
 
 ## [Unreleased]
 
+### Fixes
+- **Bearer requests no longer fail when the IdP is unreachable.** Cloudflare in front of SecSSO
+  answers Python's default user agent with 403, so every `/v1/*` request carrying a bearer got a
+  500. SecRecorder now:
+  - sends its own `User-Agent` to the IdP (discovery, JWKS, code exchange);
+  - verifies only JWT-shaped bearers;
+  - treats an IdP it can't reach as "not signed in" (401, logged).
+
 ### Security & compliance
 - **Tamper-evident audit trail** (`audit.py`) — hash-chained JSONL log of every transcription run,
   speaker enroll/update/delete, summarize request, and auth failure. On by default
