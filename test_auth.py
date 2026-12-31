@@ -145,6 +145,61 @@ def test_verify_id_token_nonce():
     raises(lambda: auth._verify_id_token(tok, "N2"), "id_token nonce mismatch must be rejected")
 
 
+def test_idp_requests_send_secrecorders_own_user_agent():
+    # Cloudflare answers Python's default "Python-urllib/3.x" with 403.
+    seen = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"jwks_uri": "https://secsso.test/jwks"}'
+
+    def fake_urlopen(req, timeout=None):
+        seen["ua"] = req.get_header("User-agent")
+        return _Resp()
+
+    real_urlopen, real_discovery = auth.urllib.request.urlopen, auth._discovery
+    auth.urllib.request.urlopen, auth._discovery = fake_urlopen, None
+    try:
+        check(auth._discover()["jwks_uri"] == "https://secsso.test/jwks", "discovery parsed")
+        check(seen.get("ua") == auth.USER_AGENT, f"discovery must send USER_AGENT, sent {seen.get('ua')!r}")
+    finally:
+        auth.urllib.request.urlopen, auth._discovery = real_urlopen, real_discovery
+
+
+def test_opaque_bearer_is_never_sent_to_the_idp():
+    real = auth.verify_bearer
+    called = []
+    auth.verify_bearer = lambda t: called.append(t)
+    try:
+        check(auth._resolve_sync("not-a-jwt", None) is None, "an opaque bearer resolves to anonymous")
+        check(auth._resolve_sync("a..b", None) is None, "an empty JWT part resolves to anonymous")
+        check(called == [], f"opaque bearers must not be verified against the IdP, got {called}")
+    finally:
+        auth.verify_bearer = real
+
+
+def test_unreachable_idp_resolves_to_anonymous_instead_of_failing():
+    import urllib.error
+
+    def down(_token):
+        raise urllib.error.HTTPError("https://secsso.test/.well-known", 403, "Forbidden", {}, None)
+
+    real = auth.verify_bearer
+    auth.verify_bearer = down
+    try:
+        check(auth._resolve_sync("aaa.bbb.ccc", None) is None, "an IdP failure must resolve to anonymous")
+    except Exception as exc:  # noqa: BLE001
+        check(False, f"an IdP failure must not raise, raised {type(exc).__name__}")
+    finally:
+        auth.verify_bearer = real
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_") and callable(fn):

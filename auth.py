@@ -27,6 +27,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import secrets
 import time
@@ -40,6 +41,12 @@ import jwt
 # exercise them without pulling the web (or ML) stack, matching this repo's test convention.
 
 import audit  # stdlib-only (see audit.py) — safe to import unconditionally, no extra weight here.
+
+_log = logging.getLogger("secrecorder.auth")
+
+# Sent on every request to the IdP. A CDN in front of it may refuse Python's default
+# ("Python-urllib/3.x"): Cloudflare answers it with 403, which broke discovery for every bearer.
+USER_AGENT = "SecRecorder (OIDC client)"
 
 # ── Config (env) ──────────────────────────────────────────────────────────────────────────────
 ISSUER = os.environ.get("SECRECORDER_OIDC_ISSUER", "").strip().rstrip("/")
@@ -97,7 +104,9 @@ def _discover() -> dict:
     the explicit *_URL env vars above."""
     global _discovery
     if _discovery is None:
-        with urllib.request.urlopen(f"{ISSUER}/.well-known/openid-configuration", timeout=10) as r:
+        req = urllib.request.Request(f"{ISSUER}/.well-known/openid-configuration",
+                                     headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=10) as r:
             _discovery = json.loads(r.read().decode("utf-8"))
     return _discovery
 
@@ -121,7 +130,8 @@ _jwk_client: jwt.PyJWKClient | None = None
 def _jwks() -> jwt.PyJWKClient:
     global _jwk_client
     if _jwk_client is None:
-        _jwk_client = jwt.PyJWKClient(_jwks_url())  # caches keys; refetches only on a kid miss
+        # Caches keys; refetches only on a kid miss.
+        _jwk_client = jwt.PyJWKClient(_jwks_url(), headers={"User-Agent": USER_AGENT})
     return _jwk_client
 
 
@@ -207,7 +217,8 @@ def _exchange_code(code: str, verifier: str, redirect_uri: str) -> dict:
     }).encode("ascii")
     req = urllib.request.Request(
         _token_url(), data=body,
-        headers={"content-type": "application/x-www-form-urlencoded"}, method="POST")
+        headers={"content-type": "application/x-www-form-urlencoded", "User-Agent": USER_AGENT},
+        method="POST")
     with urllib.request.urlopen(req, timeout=10) as r:
         tok = json.loads(r.read().decode("utf-8"))
     if not isinstance(tok.get("id_token"), str):
@@ -238,17 +249,27 @@ def _secure_cookie() -> bool:
 
 
 # ── Principal resolution (bearer OR session) ────────────────────────────────────────────────────
+def _looks_like_jwt(token: str) -> bool:
+    """A JWS compact token is three dot-separated parts. Anything else can't be a SecSSO token, so
+    it's never sent to the IdP for verification."""
+    return token.count(".") == 2 and all(token.split("."))
+
+
 def _resolve_sync(bearer: str | None, session: str | None) -> Principal | None:
     if session:
         try:
             return verify_session(session)
         except jwt.PyJWTError:
             pass
-    if bearer and bearer_ready:
+    if bearer and bearer_ready and _looks_like_jwt(bearer):
         try:
             return verify_bearer(bearer)
         except jwt.PyJWTError:
             pass
+        except (OSError, ValueError, KeyError) as exc:
+            # The IdP couldn't be reached or answered badly (discovery or JWKS): the caller is
+            # unauthenticated (a 401 on /v1/), not a server error.
+            _log.warning("bearer verification unavailable (%s: %s)", type(exc).__name__, exc)
     return None
 
 
